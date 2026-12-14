@@ -1,0 +1,33 @@
+{
+ "_source": "VERIFY blocks printed by the Colab scripts of the original 3D Gaussian Splatting attempt (2026-12-13/14), copied verbatim.",
+ "env": {
+  "_source": "VERIFY env.setup (first build, then cached rerun)",
+  "gpu": "Tesla T4",
+  "gpu_mem_mib": 15360,
+  "python": "3.12",
+  "torch": "2.11.0+cu128",
+  "nvcc": "12.8",
+  "gcc": "11.4.0",
+  "inria_commit": "54c035f",
+  "build_s_rasterizer": 175,
+  "build_s_simple_knn": 138,
+  "build_s_fused_ssim": 118,
+  "smoke_visible_gaussians": 10000,
+  "smoke_img_std": 0.194058,
+  "ram_free_gb": 9
+ },
+ "data": {
+  "_source": "VERIFY data.benchmarks",
+  "room_images": 311, "room_registered": 311, "room_w": 1557, "room_h": 1038,
+  "teatime_images": 177, "teatime_registered": 177, "teatime_w": 988, "teatime_h": 730,
+  "counter_images": 240, "counter_registered": 240
+ },
+ "failure": {
+  "_source": "VERIFY train.room (attempts 1 and 2)",
+  "attempts": 2,
+  "exit_code": 137,
+  "stage": "Loading Training Cameras",
+  "peak_vram_gb": 4.99,
+  "training_iterations_completed": 0
+ }
+}

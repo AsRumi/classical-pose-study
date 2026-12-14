@@ -1,0 +1,78 @@
+# Scene registry: data paths, image folders, split, iterations and published reference numbers.
+# drive_dir is relative to $ASKROOM_DRIVE (/content/drive/MyDrive/askroom on Colab);
+# work_dir is where the wrapper copies the scene on the Colab local disk.
+# eval: true  => INRIA --eval split: test = every 8th registered image sorted by name (index % 8 == 0).
+# Protocol is frozen: do not edit images/resolution/iterations/eval to move numbers.
+
+defaults:
+  eval: true
+  iterations: 30000
+  test_iterations: [7000, 30000]
+  save_iterations: [7000, 30000]
+  checkpoint_iterations: [7000, 15000, 22500, 30000]
+  resolution: -1          # INRIA default rule: rescale to 1600 px width if wider
+  white_background: false # black background (no -w)
+  lpips_net: vgg          # INRIA metrics.py
+
+scenes:
+  room:
+    kind: benchmark
+    drive_dir: data/room
+    work_dir: /content/data/room
+    images: images_2      # Mip-NeRF 360 indoor protocol
+    refs:
+      paper:        {psnr: 30.63, ssim: 0.914, lpips: 0.220, source: "3DGS paper Appendix D (arXiv 2308.04079)"}
+      nerfbaselines: {psnr: 31.43, ssim: 0.917, lpips: 0.287, source: "nerfbaselines.github.io/m-gaussian-splatting"}
+    flags:                # sanity tolerances (ours, not a standard)
+      psnr:  {ref: 30.63, pass_abs: 1.0, warn_abs: 2.0}
+      ssim:  {ref: 0.914, pass_abs: 0.01, warn_abs: 0.02}
+      lpips: {pass_range: [0.19, 0.30], warn_max: 0.33, never_fail: true}
+
+  counter:                # backup benchmark (only if room fails both data-device settings)
+    kind: benchmark
+    backup: true
+    drive_dir: data/counter
+    work_dir: /content/data/counter
+    images: images_2
+    refs:
+      paper:        {psnr: 28.70, ssim: 0.905, lpips: 0.204, source: "3DGS paper Appendix D (arXiv 2308.04079)"}
+      nerfbaselines: {psnr: 28.96, ssim: 0.907, lpips: 0.258, source: "nerfbaselines.github.io/m-gaussian-splatting"}
+    flags:
+      psnr:  {ref: 28.70, pass_abs: 1.0, warn_abs: 2.0}
+      ssim:  {ref: 0.905, pass_abs: 0.01, warn_abs: 0.02}
+      lpips: {pass_range: [0.19, 0.30], warn_max: 0.33, never_fail: true}
+
+  teatime:
+    kind: benchmark
+    drive_dir: data/teatime
+    work_dir: /content/data/teatime
+    images: images
+    refs: {}              # no canonical per-scene 3DGS numbers
+    flags:
+      warn_if_test_psnr_below: 22.0
+      warn_if_train_test_gap_above: 6.0
+
+  R1:
+    kind: own
+    drive_dir: data/R1
+    work_dir: /content/data/R1
+    images: images        # frames already at 1600 px long side
+  R2:
+    kind: own
+    drive_dir: data/R2
+    work_dir: /content/data/R2
+    images: images
+    # Reduced to 15K iterations for time; reported as 15K in every table.
+    iterations: 15000
+    test_iterations: [7000, 15000]
+    save_iterations: [7000, 15000]
+    checkpoint_iterations: [7000, 11250, 15000]
+  R3:
+    kind: own
+    drive_dir: data/R3
+    work_dir: /content/data/R3
+    images: images
+    iterations: 15000
+    test_iterations: [7000, 15000]
+    save_iterations: [7000, 15000]
+    checkpoint_iterations: [7000, 11250, 15000]

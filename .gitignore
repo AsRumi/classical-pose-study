@@ -1,0 +1,33 @@
+# large files never go into git
+/data/
+/outputs/
+/third_party/
+*.ply
+*.pth
+*.pt
+*.mp4
+*.zip
+*.npz
+*.npy
+
+# raw phone clips, COLMAP databases, archives
+/raw/
+*.mov
+*.MOV
+*.MP4
+*.db
+*.tar
+*.zst
+
+# local-only folders
+.venv/
+/downloads/
+/status/
+/logs/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# per-job experiment CSVs (merged into results/twoview_pairs.csv); run logs
+/results/raw/
+*.log

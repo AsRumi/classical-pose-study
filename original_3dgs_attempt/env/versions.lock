@@ -1,0 +1,17 @@
+# INRIA 3DGS environment lock — written by scripts/colab/setup_3dgs.sh 2026-12-14T04:29:45Z
+colab_runtime_version=2026.07
+colab_release_tag=release-colab-external-images_20260715-060047_RC00
+gpu=Tesla T4
+python=3.12
+torch=2.11.0+cu128
+torch_cuda=12.8
+nvcc=12.8
+gcc=11.4.0
+wheel_key=py312-torch2.11.0-cu128-sm75
+inria_repo=https://github.com/graphdeco-inria/gaussian-splatting
+inria_commit=54c035f7834b564019656c3e3fcc3646292f727d
+submodule=SIBR_viewers@d8856f60c5384cc1975439193bb627d77d917d77
+submodule=submodules/diff-gaussian-rasterization@9c5c2028f6fbee2be239bc4c9421ff894fe4fbe0
+submodule=submodules/diff-gaussian-rasterization/third_party/glm@5c46b9c07008ae65cb81ab79cd677ecc1934b903
+submodule=submodules/fused-ssim@1272e21a282342e89537159e4bad508b19b34157
+submodule=submodules/simple-knn@86710c2d4b46680c02301765dd79e465819c8f19

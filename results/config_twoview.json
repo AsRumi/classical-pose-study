@@ -1,0 +1,36 @@
+{
+ "scenes": [
+  "room",
+  "counter",
+  "teatime"
+ ],
+ "detectors": [
+  "SIFT",
+  "ORB",
+  "AKAZE",
+  "BRISK"
+ ],
+ "estimators": [
+  "RANSAC",
+  "MAGSAC"
+ ],
+ "gaps": [
+  1,
+  2,
+  4,
+  8,
+  16,
+  32
+ ],
+ "pairs_per_gap": 60,
+ "max_keypoints": 8000,
+ "ratio": 0.8,
+ "ransac_thresh_px": 1.0,
+ "ransac_prob": 0.999,
+ "ransac_max_iters": 10000,
+ "opencv": "4.14.0",
+ "numpy": "2.5.5",
+ "python": "3.13.3",
+ "cpu": "AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD",
+ "workers": 2
+}

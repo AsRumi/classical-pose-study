@@ -1,0 +1,17 @@
+\begin{tabular}{llrrrrrrr}
+\toprule
+Detector & Estimator & AUC@5\textdegree & AUC@10\textdegree & AUC@20\textdegree & med.\ $e_R$ (\textdegree) & med.\ $e_t$ (\textdegree) & med.\ inliers & ms / pair \\
+\midrule
+SIFT & RANSAC & 38.7 & 48.3 & 55.1 & 1.01 & 3.24 & 72 & 1100 \\
+SIFT & MAGSAC & 37.9 & 47.6 & 54.6 & 1.08 & 3.66 & 70 & 805 \\
+\midrule
+ORB & RANSAC & 24.1 & 35.9 & 45.3 & 2.81 & 7.91 & 90 & 800 \\
+ORB & MAGSAC & 29.1 & 40.2 & 49.1 & 2.30 & 6.14 & 89 & 402 \\
+\midrule
+AKAZE & RANSAC & 29.0 & 39.3 & 47.6 & 2.29 & 6.72 & 47 & 726 \\
+AKAZE & MAGSAC & 30.7 & 41.4 & 49.7 & 1.84 & 5.46 & 46 & 489 \\
+\midrule
+BRISK & RANSAC & 28.5 & 38.8 & 46.8 & 2.29 & 7.37 & 50 & 311 \\
+BRISK & MAGSAC & 31.5 & 41.9 & 50.1 & 1.73 & 5.65 & 49 & 189 \\
+\bottomrule
+\end{tabular}

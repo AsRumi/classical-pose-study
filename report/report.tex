@@ -1,0 +1,403 @@
+\documentclass{article}
+
+% NeurIPS 2020 style; numeric citations
+\PassOptionsToPackage{numbers, compress}{natbib}
+\usepackage[final]{neurips_2020}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{textcomp}
+
+\graphicspath{{figures/}}
+\input{generated/numbers.tex}
+
+% Course notice in place of the conference footer
+\makeatletter
+\renewcommand{\@noticestring}{CS5330 Pattern Recognition and Computer Vision, Northeastern University. Final project report.}
+\makeatother
+
+\title{When Do Classical Features Recover Camera Geometry?\\A Reference-Based Study of Two-View Pose for\\Gaussian-Splatting Pipelines}
+
+\author{%
+  Mohammed Mutahar \\
+  Khoury College of Computer Sciences\\
+  Northeastern University\\
+  Boston, MA \\
+  \texttt{mutahar.mo@northeastern.edu} \\
+  \And
+  Daoud Sherkawi \\
+  Khoury College of Computer Sciences\\
+  Northeastern University\\
+  Boston, MA \\
+  \texttt{sherkawi.d@northeastern.edu} \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Our original goal was \emph{Ask Your Room}: answering spatially grounded language queries inside 3D Gaussian Splatting (3DGS) reconstructions of indoor scenes. When 3DGS training on free cloud hardware was killed by the out-of-memory killer before its first iteration, we turned to the stage that everything else depends on, camera pose estimation, and asked which classical two-view components recover camera geometry reliably indoors, and whether a pipeline can tell without ground truth that its poses are trustworthy. We propose a reference-based evaluation protocol that scores relative poses against COLMAP reconstructions under controlled view separation, with an a-priori validity rule, a control triangulation that separates pose error from matching error, and a chained-rotation test. Over \N{n_pair_estimates} pose estimates (\N{n_pairs_total} pairs, three indoor scenes, four detectors, two robust estimators), SIFT is the most accurate (pose AUC@10\textdegree{} \N{overall/SIFT/MAGSAC/AUC@10}), MAGSAC++ helps binary detectors by up to \N{ransac_vs_magsac_auc10/ORB/MAGSAC-RANSAC} AUC points while cutting estimation time several-fold, and accuracy collapses as views separate. Inlier counts track error within a detector but rank detectors wrongly, sub-pixel reprojection error coexists with 3D errors of several percent of the scene, and one sequence discontinuity ruins a chained trajectory. We turn these findings into guidance for completing the original system.
+\end{abstract}
+
+% =====================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Asking a question such as ``which mug is next to the laptop?'' about a real room requires a 3D representation that is both photorealistic and queryable. Our project proposal, \emph{Ask Your Room}, planned exactly this: capture rooms with a phone, recover camera poses with COLMAP~\cite{schoenberger2016sfm}, reconstruct the scene with 3D Gaussian Splatting~\cite{kerbl2023gaussians}, attach language features with LangSplat~\cite{qin2024langsplat} in the spirit of LERF~\cite{kerr2023lerf}, and resolve spatial relations (\emph{near}, \emph{on}, \emph{left of}) with an explicit geometric layer. The first half of that plan reproduces 3DGS on standard benchmarks; the second half adds language querying.
+
+\paragraph{What we built, and where it stopped.}
+We implemented a reproducible environment for the official 3DGS code on a free Google Colab \N{orig/env/gpu} GPU: the three CUDA extensions compiled in \N{orig/env/build_s_rasterizer}, \N{orig/env/build_s_simple_knn} and \N{orig/env/build_s_fused_ssim} seconds, were cached, and passed a rasterizer smoke test (\N{orig/env/smoke_visible_gaussians} random Gaussians rendered and back-propagated with finite, non-zero gradients). We downloaded and verified the Mip-NeRF~360~\cite{barron2022mipnerf360} \emph{room} and \emph{counter} scenes and the LERF \emph{teatime} scene, with every image registered in its COLMAP model (\N{orig/data/room_registered}/\N{orig/data/room_images}, \N{orig/data/counter_registered}/\N{orig/data/counter_images} and \N{orig/data/teatime_registered}/\N{orig/data/teatime_images}). Training on \emph{room}, however, was killed by the operating system (exit code \N{orig/failure/exit_code}) in both of our \N{orig/failure/attempts} attempts during the ``Loading Training Cameras'' stage, when the scene's images pass through system memory on their way to the GPU; the runtime had reported only \N{orig/env/ram_free_gb}~GB of free RAM at setup. GPU memory was not the limit (peak \N{orig/failure/peak_vram_gb}~GB of \N{orig/env/gpu_mem_mib}~MiB). No training iteration completed, and migrating to larger hardware did not fit the remaining time.
+
+\paragraph{Why camera geometry.}
+Rather than abandon the project, we turned to the component that every later stage depends on. 3DGS optimises Gaussians from \emph{known} camera poses and initialises them from the sparse structure-from-motion points~\cite{kerbl2023gaussians}; LangSplat inherits the same poses; and our planned spatial-relation layer reasons in the 3D frame those poses define. If the poses are wrong, no amount of rendering quality or language grounding can recover the correct answer. Poses for casual phone captures come from feature matching and robust estimation, whose behaviour on indoor scenes with repetitive structure, low texture and uneven camera motion is exactly what our own captures would stress.
+
+\paragraph{Problem definition.}
+Given two images $I_1, I_2$ of a static scene with known intrinsics $K_1, K_2$, estimate the relative rotation $R \in SO(3)$ and the direction of the translation $t$ (the scale is unobservable from two views) such that $x_{c_2} = R\,x_{c_1} + t$. We ask which combination of local features and robust estimator recovers $(R, t)$ most reliably, how this degrades with view separation, how pose error propagates to 3D structure and to chained trajectories, and whether a pipeline can recognise its own failures from internal statistics alone.
+
+\paragraph{Contributions.}
+(1) A reference-based evaluation protocol for two-view geometry with controlled view separation, an a-priori validity rule, a control triangulation and a chained-drift decomposition (Section~\ref{sec:method}).
+(2) A controlled study of \N{n_pair_estimates} pose estimates over four detectors, two estimators, six separations and three indoor scenes (Section~\ref{sec:exp}).
+(3) Evidence that internal statistics are informative within a detector but mislead when choosing detectors or certifying 3D structure.
+(4) Concrete guidance for the 3DGS-based system we set out to build (Section~\ref{sec:conclusion}).
+
+% =====================================================================
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Structure-from-motion and relative pose.}
+Two-view geometry is classically solved through the essential matrix~\cite{hartley2004mvg}, whose minimal five-point solution~\cite{nister2004five} is the core of modern incremental pipelines. COLMAP~\cite{schoenberger2016sfm} chains such estimates with careful view selection, triangulation and repeated bundle adjustment~\cite{triggs2000bundle}; it is the de-facto source of camera poses for neural scene representations, and we use its reconstructions as reference.
+
+\paragraph{Local features.}
+SIFT~\cite{lowe2004sift} detects scale-space extrema of a difference-of-Gaussians pyramid and describes them with gradient histograms. ORB~\cite{rublee2011orb} combines a FAST detector with rotation-aware binary BRIEF descriptors for real-time use. BRISK~\cite{leutenegger2011brisk} uses a scale-space FAST variant with a sampling-pattern binary descriptor, and AKAZE~\cite{alcantarilla2013akaze} builds a nonlinear scale space with fast explicit diffusion and binary M-LDB descriptors. These detectors remain the default in OpenCV~\cite{bradski2000opencv} and in many capture applications.
+
+\paragraph{Robust estimation.}
+RANSAC~\cite{fischler1981ransac} hypothesises models from minimal samples and keeps the one with most inliers under a fixed threshold. USAC~\cite{raguram2013usac} unified a decade of improvements to the framework. MAGSAC~\cite{barath2019magsac} removes the dependence on a single inlier threshold by marginalising over noise scales, and MAGSAC++~\cite{barath2020magsacpp} makes this fast and accurate with an iteratively reweighted least-squares refinement; OpenCV exposes it as \texttt{USAC\_MAGSAC}.
+
+\paragraph{Benchmarking matching and pose.}
+Jin et al.~\cite{jin2021imc} showed that, with careful tuning, classical pipelines remain competitive with learned ones and that downstream pose accuracy, rather than matching scores, must be the evaluation target. SuperGlue~\cite{sarlin2020superglue} popularised the area under the cumulative pose-error curve (pose AUC) on the maximum of the rotation and translation angular errors, which we adopt.
+
+\paragraph{Neural scene representations and language.}
+NeRF~\cite{mildenhall2020nerf} and Mip-NeRF~360~\cite{barron2022mipnerf360} established photorealistic view synthesis from posed images; 3DGS~\cite{kerbl2023gaussians} made it real-time with explicit anisotropic Gaussians initialised from SfM points. LERF~\cite{kerr2023lerf} and LangSplat~\cite{qin2024langsplat} embed CLIP features into such representations to answer open-vocabulary queries. All of these methods take camera poses as given input; our study examines that input.
+
+% =====================================================================
+\section{Methods}
+\label{sec:method}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{method_overview.png}
+  \caption{Method overview. Top: the classical two-view pipeline under evaluation (four detectors $\times$ two robust estimators). Bottom: our reference-based protocol with three experiments that score its output against COLMAP poses and points, in contrast to the internal statistics (top right) that a pipeline normally relies on.}
+  \label{fig:overview}
+\end{figure}
+
+\subsection{Overview}
+Figure~\ref{fig:overview} summarises our approach. We run a standard classical two-view pipeline (detection, ratio-test matching, essential-matrix estimation with a robust estimator, and cheirality-based decomposition) on image pairs sampled at controlled separations from scenes with a reference COLMAP reconstruction. Our method is the evaluation protocol around it, which measures in three experiments (E1--E3) what the pipeline cannot measure about itself: the true two-view pose error, the error of the 3D structure it triangulates, and the error that accumulates when its estimates are chained along a sequence.
+
+\subsection{Baseline: judging poses by internal statistics}
+Without ground truth, a reconstruction pipeline assesses a pose by statistics it computes itself: the number of RANSAC inliers, the inlier ratio, and the reprojection error of triangulated points. COLMAP, for example, uses inlier counts to choose initial pairs and to accept registrations~\cite{schoenberger2016sfm}. These statistics form our baseline for deciding which detector to use and whether a pose can be trusted.
+
+\paragraph{Why the protocol should be better than the baseline.}
+Internal statistics measure \emph{self-consistency}, not correctness. (i) Inlier counts scale with the density of the detector: ORB returns many more keypoints than SIFT on the same image, so it can produce more inliers without producing a better pose. (ii) Under low parallax, nearly planar structure or repeated texture, a wrong motion can explain the correspondences almost as well as the right one; the classical twisted-pair ambiguity of essential-matrix decomposition~\cite{hartley2004mvg} even yields a rotation off by about 180\textdegree{} that fits the same inliers. (iii) Reprojection error is circular: points triangulated with an estimated pose are, by construction, consistent with that pose, so a wrong pose produces a wrong but self-consistent point cloud with small reprojection error. An external reference avoids all three failure modes. Our protocol adds controls so that its numbers are interpretable: view separation is fixed by design rather than chosen by the pipeline, degenerate geometry is excluded by an a-priori rule, and the control triangulation (E2) attributes 3D error to the pose or to the matches.
+
+\subsection{Reference data and relative pose}
+Each scene provides undistorted pinhole intrinsics, world-to-camera poses $(R_k, t_k)$ with $x_{c} = R_k x_w + t_k$, and sparse 3D points $\mathcal{P}$. Mip-NeRF~360 images are used at half resolution, so we rescale intrinsics to the image actually read: $f_x' = f_x\, w_{\mathrm{img}}/w_{\mathrm{cam}}$, likewise for $f_y, c_x, c_y$. The reference relative pose of a pair $(i, j)$ is
+\begin{equation}
+  R_{ij} = R_j R_i^{\top}, \qquad t_{ij} = t_j - R_{ij}\, t_i .
+\end{equation}
+The camera centre is $C_k = -R_k^{\top} t_k$, and we define the scene extent $s$ as the median distance of the camera centres from their centroid.
+
+\paragraph{Pair sampling.}
+Images are ordered by file name, which follows capture order in all three scenes. For each frame gap $g \in \{1, 2, 4, 8, 16, 32\}$ we sample 60 pairs $(i, i+g)$ evenly along the sequence, giving 360 pairs per scene. The gap controls separation without letting the pipeline pick easy pairs.
+
+\subsection{Classical two-view pipeline}
+\paragraph{Features and matching.}
+We evaluate SIFT~\cite{lowe2004sift}, ORB~\cite{rublee2011orb}, AKAZE~\cite{alcantarilla2013akaze} and BRISK~\cite{leutenegger2011brisk} with OpenCV defaults, keeping at most the 8{,}000 strongest keypoints per image so that no detector wins by sheer count. Descriptors are matched by brute-force $k$-nearest-neighbour search ($k=2$; L2 for SIFT, Hamming for the binary descriptors) followed by Lowe's ratio test with threshold 0.8.
+
+\paragraph{Robust estimation.}
+Matches are normalised with each image's intrinsics, $\tilde x = K^{-1} x$, and the essential matrix is estimated with either RANSAC~\cite{fischler1981ransac} or MAGSAC++~\cite{barath2020magsacpp}, with a 1-pixel threshold (divided by the mean focal length in normalised coordinates), confidence 0.999 and at most 10{,}000 iterations. The pose $(\hat R, \hat t)$ is recovered by decomposing $E$ and keeping the solution that places the most points in front of both cameras.
+
+\subsection{Experiment E1: two-view pose error}
+The rotation error is the geodesic angle and the translation error the angle between directions, up to sign as in the SuperGlue protocol~\cite{sarlin2020superglue}:
+\begin{equation}
+  e_R = \arccos\!\Big(\tfrac{\operatorname{tr}(\hat R^{\top} R_{ij}) - 1}{2}\Big), \qquad
+  e_t = \arccos\!\Big(\tfrac{|\hat t^{\top} t_{ij}|}{\|\hat t\|\,\|t_{ij}\|}\Big), \qquad
+  e = \max(e_R, e_t).
+\end{equation}
+A failed estimate gets $e = \infty$. We summarise $e$ by the pose AUC at thresholds $\tau \in \{5, 10, 20\}$ degrees, the normalised area under the recall-versus-error curve up to $\tau$~\cite{sarlin2020superglue}, reported in percent.
+
+\paragraph{Validity rule.}
+The translation direction is undefined when the two cameras nearly coincide. Before computing any aggregate result we fixed the rule that pairs whose reference baseline $\|C_i - C_j\|$ is below $1\%$ of the scene extent $s$ are excluded from the pose AUC; rotation-only AUC is still computed over all pairs. This removed \N{pairs_per_scene/teatime/degenerate_pairs} of the \N{n_pairs_total} pairs.
+
+\subsection{Experiment E2: triangulation against the reference point cloud}
+For 10 pairs per scene at gap 4 (subject to the validity rule) we triangulate the inlier matches twice: with the estimated pose, its translation scaled to the reference baseline length $\|t_{ij}\|$, and with the reference pose. Points must lie in front of both cameras with reprojection error below 4 pixels. Each point is mapped to the world frame and its distance to the nearest point of $\mathcal{P}$ is divided by $s$. The reference-pose triangulation shares the same matches, so the gap between the two distances isolates the contribution of pose error from that of matching noise.
+
+\subsection{Experiment E3: chained rotations}
+Over the first 61 frames of each scene we compose consecutive relative rotations, $\hat R_{0k} = \hat R_{k-1,k} \cdots \hat R_{0,1}$ (a failed step contributes the identity), and measure the drift $e_R(\hat R_{0k}, R_k R_0^{\top})$. We also record every step error and flag steps with $e_R > 5$\textdegree{} as catastrophic, which separates gradual accumulation from single failures. This mimics visual odometry without bundle adjustment.
+
+\subsection{Internal statistics versus reference accuracy}
+To test the baseline directly, we compute for each detector the Spearman rank correlation between the inlier count (and inlier ratio) and $e$ over valid, successful MAGSAC++ estimates, the share of large errors among the pairs with the most inliers, and the per-scene rank of each detector by median inliers versus by pose AUC.
+
+\paragraph{Implementation.}
+The pipeline is implemented in Python with OpenCV~4.14, NumPy, SciPy and pandas. Geometric routines are unit-tested on synthetic two-view scenes with known motion: with noise-free correspondences and 30\% outliers, MAGSAC++ recovers rotation and translation to within 0.001\textdegree, and errors grow smoothly with pixel noise. All tables, figures and numbers in this report are generated by scripts from the experiment logs.
+
+% =====================================================================
+\section{Experiments}
+\label{sec:exp}
+
+\subsection{Testbed and questions}
+\paragraph{Hardware.}
+The original 3DGS work used a free Google Colab runtime with an NVIDIA \N{orig/env/gpu} (\N{orig/env/gpu_mem_mib}~MiB), Python~\N{orig/env/python}, PyTorch~\N{orig/env/torch} and the official 3DGS code at commit \texttt{\N{orig/env/inria_commit}}. The pose study runs entirely on a laptop CPU (AMD, 12 logical cores) with two worker processes, each restricted to a single OpenCV thread; reported runtimes are therefore single-threaded.
+
+\paragraph{Data.}
+We use the indoor Mip-NeRF~360 scenes \emph{room} and \emph{counter}~\cite{barron2022mipnerf360} at half resolution (\N{orig/data/room_w}$\times$\N{orig/data/room_h} pixels) and the LERF \emph{teatime} scene~\cite{kerr2023lerf} as distributed with LangSplat (\N{orig/data/teatime_w}$\times$\N{orig/data/teatime_h}), with \N{orig/data/room_images}, \N{orig/data/counter_images} and \N{orig/data/teatime_images} images. The scenes differ in how far the camera moves between consecutive frames: the median reference rotation between neighbouring frames is \N{pairs_by_gap/counter/g1/median_gt_rot_deg}\textdegree{} in \emph{counter}, \N{pairs_by_gap/room/g1/median_gt_rot_deg}\textdegree{} in \emph{room} and \N{pairs_by_gap/teatime/g1/median_gt_rot_deg}\textdegree{} in \emph{teatime}.
+
+\paragraph{Questions.}
+Our experiments are designed to answer:
+\textbf{Q1} Which detector and estimator recover relative pose most accurately on indoor scenes?
+\textbf{Q2} How does accuracy degrade as the two views separate?
+\textbf{Q3} Does MAGSAC++ improve on RANSAC, and at what cost?
+\textbf{Q4} Do internal statistics predict actual pose accuracy, i.e.\ is the baseline adequate?
+\textbf{Q5} How does two-view pose error propagate to triangulated 3D structure?
+\textbf{Q6} What happens when two-view estimates are chained without bundle adjustment?
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\linewidth]{example_matches.png}
+  \caption{Inlier correspondences after MAGSAC++ on \emph{room} frames 100--108 (a subset of lines drawn). ORB yields more matches and inliers than SIFT on this pair, yet its translation error is larger, an instance of the gap between internal statistics and accuracy studied in Q4.}
+  \label{fig:matches}
+\end{figure}
+
+\subsection{Q1: Which pipeline is most accurate?}
+Table~\ref{tab:overall} reports pose AUC, median errors and cost over all valid pairs, and Table~\ref{tab:scenes} breaks AUC@10\textdegree{} and rotation error down by scene. SIFT is the most accurate detector, with an AUC@10\textdegree{} of \N{overall/SIFT/MAGSAC/AUC@10} with MAGSAC++ and \N{overall/SIFT/RANSAC/AUC@10} with RANSAC, against \N{overall/BRISK/MAGSAC/AUC@10} for BRISK, \N{overall/AKAZE/MAGSAC/AUC@10} for AKAZE and \N{overall/ORB/MAGSAC/AUC@10} for ORB. It leads on every scene, and its median rotation error is \N{overall/SIFT/MAGSAC/med_err_R}\textdegree{} overall and \N{per_scene_magsac/counter/SIFT/med_err_R}\textdegree{} on \emph{counter}. The binary detectors are close to each other, with BRISK second on \emph{counter}. Figure~\ref{fig:matches} illustrates a typical pair. Scene difficulty matters more than detector choice: AUC@10\textdegree{} for SIFT ranges from \N{per_scene_magsac/counter/SIFT/AUC@10} on \emph{counter} to \N{per_scene_magsac/teatime/SIFT/AUC@10} on \emph{teatime}, where the median pair retains only \N{per_scene_magsac/teatime/SIFT/med_inliers} inliers. Figure~\ref{fig:cdf} (left) shows that the advantage of SIFT holds across the whole error distribution rather than at a single threshold.
+
+\begin{table}[t]
+  \caption{Two-view pose accuracy over all \N{overall/SIFT/MAGSAC/pairs_valid} valid pairs (three scenes, six gaps). AUC in percent; medians over valid pairs; time per pair = two detections + matching + estimation, single-threaded.}
+  \label{tab:overall}
+  \centering
+  \small
+  \input{generated/tab_overall.tex}
+\end{table}
+
+\begin{table}[t]
+  \caption{Per-scene pose AUC@10\textdegree{} and median rotation error with MAGSAC++.}
+  \label{tab:scenes}
+  \centering
+  \small
+  \input{generated/tab_scenes.tex}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \begin{minipage}{0.58\linewidth}
+    \includegraphics[width=\linewidth]{error_cdf.png}
+  \end{minipage}\hfill
+  \begin{minipage}{0.4\linewidth}
+    \includegraphics[width=\linewidth]{time_vs_accuracy.png}
+  \end{minipage}
+  \caption{Left: cumulative distribution of $\max(e_R, e_t)$ over valid pairs (solid MAGSAC++, dashed RANSAC) and of $e_R$ over all pairs. Right: accuracy versus time per pair; circles MAGSAC++, crosses RANSAC.}
+  \label{fig:cdf}
+\end{figure}
+
+\subsection{Q2: How does accuracy degrade with view separation?}
+Figure~\ref{fig:gap} plots AUC@10\textdegree{} against the frame gap. On \emph{counter}, SIFT rises from \N{auc10_by_gap/counter/SIFT/g1} at gap 1 to \N{auc10_by_gap/counter/SIFT/g4} at gap 4 and falls to \N{auc10_by_gap/counter/SIFT/g32} at gap 32, where ORB reaches only \N{auc10_by_gap/counter/ORB/g32}. The initial rise is the expected effect of parallax: very small baselines leave the translation direction poorly constrained, which is also visible in Figure~\ref{fig:baseline} (left). Beyond a few frames, viewpoint change dominates and every detector degrades; the gap between SIFT and the binary detectors widens precisely in this regime, consistent with the scale and rotation robustness of its descriptor. On \emph{teatime}, neighbouring frames are already \N{pairs_by_gap/teatime/g1/median_gt_rot_deg}\textdegree{} apart, so accuracy is highest at gap 1 (\N{auc10_by_gap/teatime/SIFT/g1} for SIFT) and collapses to \N{auc10_by_gap/teatime/SIFT/g4} by gap 4. For capture, this means that frame-to-frame rotation, rather than the number of frames, is the quantity to control.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{auc10_vs_gap.png}
+  \caption{Pose AUC@10\textdegree{} (MAGSAC++) as a function of the frame gap between the two views, per scene.}
+  \label{fig:gap}
+\end{figure}
+
+\subsection{Q3: Does MAGSAC++ improve on RANSAC?}
+For the binary detectors, MAGSAC++ improves AUC@10\textdegree{} by \N{ransac_vs_magsac_auc10/ORB/MAGSAC-RANSAC} (ORB), \N{ransac_vs_magsac_auc10/BRISK/MAGSAC-RANSAC} (BRISK) and \N{ransac_vs_magsac_auc10/AKAZE/MAGSAC-RANSAC} (AKAZE) points, whereas for SIFT the difference is \N{ransac_vs_magsac_auc10/SIFT/MAGSAC-RANSAC} points (Table~\ref{tab:overall}). Binary descriptors produce noisier correspondences, which is where a threshold-free, noise-marginalising score pays off; SIFT's cleaner matches leave little to gain. MAGSAC++ is also much faster in our setting: estimation takes \N{runtime/SIFT/MAGSAC/estimate_ms}~ms instead of \N{runtime/SIFT/RANSAC/estimate_ms}~ms per SIFT pair and \N{runtime/ORB/MAGSAC/estimate_ms}~ms instead of \N{runtime/ORB/RANSAC/estimate_ms}~ms per ORB pair, presumably because RANSAC with a 10{,}000-iteration cap runs long on low-inlier pairs. In end-to-end time (Figure~\ref{fig:cdf}, right), BRISK with MAGSAC++ is the fastest pipeline at \N{runtime/BRISK/MAGSAC/pipeline_ms}~ms per pair, while SIFT with MAGSAC++ is the most accurate at \N{runtime/SIFT/MAGSAC/pipeline_ms}~ms, dominated by detection (\N{runtime/SIFT/MAGSAC/detect_ms}~ms per image). ORB detects fastest (\N{runtime/ORB/MAGSAC/detect_ms}~ms) but loses that advantage in matching its larger keypoint sets (\N{runtime/ORB/MAGSAC/match_ms}~ms).
+
+\subsection{Q4: Do internal statistics predict accuracy?}
+Table~\ref{tab:internal} and Figure~\ref{fig:baseline} (right) test the baseline. Within a detector, the inlier count is a useful signal: its Spearman correlation with the pose error is between \N{internal_stats_vs_error/SIFT/rho_inliers_vs_err} and \N{internal_stats_vs_error/BRISK/rho_inliers_vs_err}, and the inlier ratio is weaker. As a criterion for \emph{choosing} a detector, however, it fails: ORB has the most inliers on \emph{room} (median \N{per_scene_magsac/room/ORB/med_inliers} against \N{per_scene_magsac/room/SIFT/med_inliers} for SIFT) yet the lowest AUC there, and it ranks second by inliers but last by accuracy on \emph{counter}. Even a high inlier count does not certify a pose: among the quarter of pairs with the most inliers, \N{internal_stats_vs_error/ORB/top25pct_inliers_err>10deg_pct}\% of ORB estimates and \N{internal_stats_vs_error/SIFT/top25pct_inliers_err>10deg_pct}\% of SIFT estimates are still off by more than 10\textdegree. Section~\ref{sec:q5} shows the same for reprojection error. The reference-based protocol is therefore necessary for comparing components and for certifying geometry, while internal statistics remain adequate for ranking pairs within one fixed pipeline.
+
+\begin{table}[t]
+  \caption{Internal statistics versus reference accuracy (MAGSAC++, valid pairs). $\rho$: Spearman correlation with $\max(e_R, e_t)$. Third column: share of the top-quartile-by-inliers pairs with error above 10\textdegree. Last columns: rank by median inliers / rank by AUC@10\textdegree{} (1 = best).}
+  \label{tab:internal}
+  \centering
+  \small
+  \input{generated/tab_internal.tex}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \begin{minipage}{0.49\linewidth}
+    \includegraphics[width=\linewidth]{terr_vs_baseline.png}
+  \end{minipage}\hfill
+  \begin{minipage}{0.49\linewidth}
+    \includegraphics[width=\linewidth]{inliers_vs_error.png}
+  \end{minipage}
+  \caption{Left: translation-direction error against the reference baseline (SIFT, MAGSAC++); the dotted line is the validity threshold. Right: inlier count against pose error; many pairs with hundreds of inliers still exceed 10\textdegree{} (dotted line).}
+  \label{fig:baseline}
+\end{figure}
+
+\subsection{Q5: How does pose error propagate to 3D structure?}
+\label{sec:q5}
+Table~\ref{tab:pointcloud} compares points triangulated from the same matches with the estimated and the reference pose. With the reference pose, the median distance to the COLMAP points is \N{pointcloud/counter/SIFT/med_dist_pctext_ref}\% of the scene extent on \emph{counter} and \N{pointcloud/room/SIFT/med_dist_pctext_ref}\% on \emph{room} for SIFT, so the matches themselves are accurate. With the estimated pose the distances grow to \N{pointcloud/counter/SIFT/med_dist_pctext_est}\% and \N{pointcloud/room/SIFT/med_dist_pctext_est}\%, and the share of points within 1\% of the extent drops from \N{pointcloud/counter/SIFT/pctpts_within_1pctext_ref}\% to \N{pointcloud/counter/SIFT/pctpts_within_1pctext_est}\% on \emph{counter}. Meanwhile the reprojection error of the estimated-pose points stays at a fraction of a pixel (\N{pointcloud/counter/SIFT/reproj_px}~pixels for SIFT on \emph{counter}): the 3D error is invisible to the internal statistic. Pose error, not matching noise, dominates the 3D error, and a small angular error displaces distant, low-parallax points the most (Figure~\ref{fig:pointcloud}). For 3DGS, which initialises its Gaussians from such points and optimises against fixed poses, this is the error budget that the downstream optimisation inherits. On \emph{teatime}, gap-4 pairs are too far apart (median \N{pointcloud/teatime/SIFT/med_points} surviving points for SIFT) for a meaningful comparison, and we omit it.
+
+\begin{table}[t]
+  \caption{Triangulation against the COLMAP point cloud (MAGSAC++, 10 pairs at gap 4 per scene): median distance to the nearest reference point in percent of the scene extent, with the estimated (est.) and the reference (ref.) pose on identical matches, and median reprojection error of the estimated-pose points.}
+  \label{tab:pointcloud}
+  \centering
+  \small
+  \input{generated/tab_pointcloud.tex}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.8\linewidth]{pointcloud_example_counter.png}
+  \caption{Two-view SIFT points (red, estimated pose) over the COLMAP sparse points (grey, cropped around the reconstruction) on \emph{counter}; triangles mark the two cameras. Points on the counter agree with the reference, while distant, low-parallax points scatter.}
+  \label{fig:pointcloud}
+\end{figure}
+
+\subsection{Q6: What happens when estimates are chained?}
+Table~\ref{tab:drift} and Figure~\ref{fig:drift} show the accumulated rotation drift over 60 consecutive steps. On \emph{counter}, whose camera moves smoothly, the drift after 60 steps is only \N{drift_final/counter/SIFT/drift_deg}\textdegree{} for SIFT and \N{drift_final/counter/ORB/drift_deg}\textdegree{} for ORB, while the camera itself turns by \N{drift_final/counter/SIFT/gt_cum_rot_deg}\textdegree. On \emph{room} the per-step error is just as small (median \N{drift_final/room/SIFT/median_step_err}\textdegree), but the final drift is \N{drift_final/room/SIFT/drift_deg}\textdegree{} for SIFT and \N{drift_final/room/ORB/drift_deg}\textdegree{} for ORB. The cause is a single step: at step \N{drift_final/room/SIFT/first_bad_step} the reference camera rotates by \N{drift_final/room/SIFT/gt_rot_of_first_bad_step}\textdegree{} between consecutive photos, a discontinuity that no two-view method can bridge; before it, the SIFT drift was \N{drift_final/room/SIFT/drift_before_first_bad}\textdegree. AKAZE also fails on the very first \emph{room} step, which has a reference rotation of only \N{drift_final/room/AKAZE/gt_rot_of_first_bad_step}\textdegree{} but whose estimate is flipped by roughly 180\textdegree, the twisted-pair ambiguity discussed in Section~\ref{sec:method}. On \emph{teatime}, larger steps produce several catastrophic failures for the binary detectors. Chained two-view geometry is thus accurate step by step but fragile globally, which is exactly what global bundle adjustment and loop closure in COLMAP~\cite{schoenberger2016sfm,triggs2000bundle} exist to correct.
+
+\begin{table}[t]
+  \caption{Chained rotations over 60 steps (MAGSAC++): final drift (\textdegree), median per-step rotation error (\textdegree) and number of catastrophic steps ($e_R > 5$\textdegree).}
+  \label{tab:drift}
+  \centering
+  \small
+  \input{generated/tab_drift.tex}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{rotation_drift.png}
+  \caption{Accumulated rotation drift when chaining consecutive two-view estimates. Jumps correspond to single catastrophic steps (sequence discontinuities or decomposition flips), not to gradual accumulation.}
+  \label{fig:drift}
+\end{figure}
+
+% =====================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+\paragraph{Discussion.}
+Our study answers the questions that our interrupted 3DGS project would have faced first. SIFT remains the most reliable classical detector for indoor relative pose (Q1); MAGSAC++ is the better default estimator for binary features and the faster one for all (Q3); and accuracy is governed by the rotation between views, with a narrow sweet spot between too little parallax and too much viewpoint change (Q2). Most importantly for system design, the statistics a pipeline can compute about itself are not enough to choose components or to certify geometry (Q4, Q5): high inlier counts and sub-pixel reprojection errors coexist with errors of many degrees and with 3D points displaced by several percent of the scene. A single unbridgeable step can corrupt a whole trajectory unless global optimisation intervenes (Q6).
+
+\paragraph{Limitations.}
+The study covers three scenes, all reconstructed by COLMAP, so the reference shares SIFT-based components with the pipeline it evaluates, which may favour SIFT. Reference poses are not perfect ground truth, and errors below roughly a tenth of a degree should not be over-interpreted. Runtimes are single-threaded CPU measurements with two concurrent processes. We did not evaluate learned matchers, and we could not test our own phone captures.
+
+\paragraph{Future work: completing \emph{Ask Your Room}.}
+The findings translate into a concrete plan for finishing the original system. (1) \emph{Capture}: record continuous video with small rotation between kept frames, avoid jumps such as the \N{drift_final/room/SIFT/gt_rot_of_first_bad_step}\textdegree{} discontinuity in \emph{room}, and select frames by sharpness within short time bins. (2) \emph{Poses}: keep SIFT-based COLMAP with global bundle adjustment for the reconstructions that 3DGS consumes, and use our reference protocol, or held-out views, rather than inlier counts to compare alternatives such as learned matchers~\cite{sarlin2020superglue}. (3) \emph{Training}: avoid the host-memory bottleneck that stopped us, for example by streaming images from disk instead of loading all of them at once, storing them as 8-bit tensors, or using a runtime with more system RAM; the environment we built is otherwise ready. (4) \emph{Language and relations}: train LangSplat~\cite{qin2024langsplat} on the resulting scenes and add the gravity-aware spatial-relation layer from our proposal, evaluated on relational queries with duplicate objects. Good camera geometry is the foundation of all four steps.
+
+% =====================================================================
+\begin{thebibliography}{99}
+\small
+
+\bibitem{alcantarilla2013akaze}
+P.~F. Alcantarilla, J.~Nuevo, and A.~Bartoli.
+\newblock Fast explicit diffusion for accelerated features in nonlinear scale spaces.
+\newblock In \emph{British Machine Vision Conference (BMVC)}, 2013.
+
+\bibitem{barath2019magsac}
+D.~Barath, J.~Matas, and J.~Noskova.
+\newblock {MAGSAC}: Marginalizing sample consensus.
+\newblock In \emph{IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2019.
+
+\bibitem{barath2020magsacpp}
+D.~Barath, J.~Noskova, M.~Ivashechkin, and J.~Matas.
+\newblock {MAGSAC++}, a fast, reliable and accurate robust estimator.
+\newblock In \emph{IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2020.
+
+\bibitem{barron2022mipnerf360}
+J.~T. Barron, B.~Mildenhall, D.~Verbin, P.~P. Srinivasan, and P.~Hedman.
+\newblock {Mip-NeRF 360}: Unbounded anti-aliased neural radiance fields.
+\newblock In \emph{IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2022.
+
+\bibitem{bradski2000opencv}
+G.~Bradski.
+\newblock The {OpenCV} library.
+\newblock \emph{Dr. Dobb's Journal of Software Tools}, 2000.
+
+\bibitem{fischler1981ransac}
+M.~A. Fischler and R.~C. Bolles.
+\newblock Random sample consensus: A paradigm for model fitting with applications to image analysis and automated cartography.
+\newblock \emph{Communications of the ACM}, 24(6):381--395, 1981.
+
+\bibitem{hartley2004mvg}
+R.~Hartley and A.~Zisserman.
+\newblock \emph{Multiple View Geometry in Computer Vision}.
+\newblock Cambridge University Press, 2nd edition, 2004.
+
+\bibitem{jin2021imc}
+Y.~Jin, D.~Mishkin, A.~Mishchuk, J.~Matas, P.~Fua, K.~M. Yi, and E.~Trulls.
+\newblock Image matching across wide baselines: From paper to practice.
+\newblock \emph{International Journal of Computer Vision}, 129:517--547, 2021.
+
+\bibitem{kerbl2023gaussians}
+B.~Kerbl, G.~Kopanas, T.~Leimk{\"u}hler, and G.~Drettakis.
+\newblock {3D} {G}aussian splatting for real-time radiance field rendering.
+\newblock \emph{ACM Transactions on Graphics}, 42(4), 2023.
+
+\bibitem{kerr2023lerf}
+J.~Kerr, C.~M. Kim, K.~Goldberg, A.~Kanazawa, and M.~Tancik.
+\newblock {LERF}: Language embedded radiance fields.
+\newblock In \emph{IEEE/CVF International Conference on Computer Vision (ICCV)}, 2023.
+
+\bibitem{leutenegger2011brisk}
+S.~Leutenegger, M.~Chli, and R.~Y. Siegwart.
+\newblock {BRISK}: Binary robust invariant scalable keypoints.
+\newblock In \emph{IEEE International Conference on Computer Vision (ICCV)}, 2011.
+
+\bibitem{lowe2004sift}
+D.~G. Lowe.
+\newblock Distinctive image features from scale-invariant keypoints.
+\newblock \emph{International Journal of Computer Vision}, 60(2):91--110, 2004.
+
+\bibitem{mildenhall2020nerf}
+B.~Mildenhall, P.~P. Srinivasan, M.~Tancik, J.~T. Barron, R.~Ramamoorthi, and R.~Ng.
+\newblock {NeRF}: Representing scenes as neural radiance fields for view synthesis.
+\newblock In \emph{European Conference on Computer Vision (ECCV)}, 2020.
+
+\bibitem{nister2004five}
+D.~Nist{\'e}r.
+\newblock An efficient solution to the five-point relative pose problem.
+\newblock \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence}, 26(6):756--770, 2004.
+
+\bibitem{qin2024langsplat}
+M.~Qin, W.~Li, J.~Zhou, H.~Wang, and H.~Pfister.
+\newblock {LangSplat}: {3D} language {G}aussian splatting.
+\newblock In \emph{IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2024.
+
+\bibitem{raguram2013usac}
+R.~Raguram, O.~Chum, M.~Pollefeys, J.~Matas, and J.-M. Frahm.
+\newblock {USAC}: A universal framework for random sample consensus.
+\newblock \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence}, 35(8):2022--2038, 2013.
+
+\bibitem{rublee2011orb}
+E.~Rublee, V.~Rabaud, K.~Konolige, and G.~Bradski.
+\newblock {ORB}: An efficient alternative to {SIFT} or {SURF}.
+\newblock In \emph{IEEE International Conference on Computer Vision (ICCV)}, 2011.
+
+\bibitem{sarlin2020superglue}
+P.-E. Sarlin, D.~DeTone, T.~Malisiewicz, and A.~Rabinovich.
+\newblock {SuperGlue}: Learning feature matching with graph neural networks.
+\newblock In \emph{IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2020.
+
+\bibitem{schoenberger2016sfm}
+J.~L. Sch{\"o}nberger and J.-M. Frahm.
+\newblock Structure-from-motion revisited.
+\newblock In \emph{IEEE Conference on Computer Vision and Pattern Recognition (CVPR)}, 2016.
+
+\bibitem{triggs2000bundle}
+B.~Triggs, P.~F. McLauchlan, R.~I. Hartley, and A.~W. Fitzgibbon.
+\newblock Bundle adjustment -- a modern synthesis.
+\newblock In \emph{Vision Algorithms: Theory and Practice}, LNCS 1883, pages 298--372. Springer, 2000.
+
+\end{thebibliography}
+
+\end{document}

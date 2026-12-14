@@ -1,0 +1,12 @@
+# Pose study (tested with Python 3.13.3, CPU only)
+numpy==2.5.5
+scipy==1.18.1
+opencv-python==4.14.0.94   # 4.x: AKAZE and BRISK are not in the main opencv-python 5.x package
+pandas==3.1.2
+tabulate==0.10.0
+matplotlib==3.11.2
+pillow==13.0.0
+pytest==9.2.0
+# original_3dgs_attempt/ local tests also need:
+PyYAML==6.0.4
+nbformat==5.11.1
